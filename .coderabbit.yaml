@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-US"
+reviews:
+  profile: "chill"
+  request_changes_workflow: false
+  high_level_summary: true
+  collapse_walkthrough: true
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!**/package-lock.json"
+    - "!**/uv.lock"
+    - "!**/dist/**"
+    - "!**/node_modules/**"
+    - "!frontend/src/fixtures/**"
+    - "!docs/**"
+    - "!AGENTS.md"
+  path_instructions:
+    - path: "backend/**"
+      instructions: >-
+        Verify server-only SARVAM_API_KEY handling (never log or return secrets),
+        strict Pydantic allowlists before upstream calls, zero retries on HTTP 400/402/403,
+        bounded asyncio.Semaphore concurrency, and server-side <=3 cap on Fix My Name mutations.
+    - path: "frontend/**"
+      instructions: >-
+        Verify no client-side API keys (no VITE_SARVAM_*), single-active HTML5 audio
+        mutual exclusion, non-color diff indicators with WCAG 2.2 AA focus/keyboard support,
+        and explicit LIVE/FIXTURE/FALLBACK or PARTIAL disclosures.
