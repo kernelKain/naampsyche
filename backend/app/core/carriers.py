@@ -15,7 +15,7 @@ class CarrierTemplate:
     lang: str
     template: str
     prefix_re: re.Pattern[str]
-    suffix_re: re.Pattern[str]
+    suffix_step_re: re.Pattern[str]
 
 
 @dataclass(frozen=True)
@@ -48,12 +48,12 @@ REGION_VOICES: tuple[RegionVoice, ...] = (
 VOICE_BY_LANG: dict[str, RegionVoice] = {v.lang: v for v in REGION_VOICES}
 
 
-def _t(lang: str, template: str, prefix: str, suffix: str) -> CarrierTemplate:
+def _t(lang: str, template: str, prefix: str, suffix_step: str) -> CarrierTemplate:
     return CarrierTemplate(
         lang=lang,
         template=template,
         prefix_re=re.compile(prefix, re.IGNORECASE),
-        suffix_re=re.compile(suffix, re.IGNORECASE),
+        suffix_step_re=re.compile(suffix_step, re.IGNORECASE),
     )
 
 
@@ -62,37 +62,37 @@ STARTUP_CARRIERS: dict[str, CarrierTemplate] = {
         "hi-IN",
         "हमारा नया ऐप {name} है",
         r"^(?:hamara|hamari|hamaara|mera)?\s*(?:naya|nayi)?\s*(?:app|aap|ep)\s+",
-        r"(?:\s+(?:hai|hain|he))+$",
+        r"\s+(hai|hain|he)$",
     ),
     "ta-IN": _t(
         "ta-IN",
         "எங்கள் புதிய ஆப் {name} ஆகும்",
         r"^(?:engal|engaludaiya|indha)?\s*(?:pudhiya|puthiya|pudiya)?\s*(?:app|aap|ep)\s+",
-        r"(?:\s+(?:aagum|agum|aakum|akum))+$",
+        r"\s+(aagum|agum|aakum|akum)$",
     ),
     "mr-IN": _t(
         "mr-IN",
         "आमचे नवीन ॲप {name} आहे",
         r"^(?:aamche|amche|amcha|aamcha)?\s*(?:navin|naveen)?\s*(?:app|aap|ep)\s+",
-        r"(?:\s+(?:aahe|ahe))+$",
+        r"\s+(aahe|ahe)$",
     ),
     "te-IN": _t(
         "te-IN",
         "మా కొత్త యాప్ పేరు {name} అండి",
         r"^(?:maa|ma)?\s*(?:kotta|kottha|kotha)?\s*(?:app|yaap|yap|aap)?\s*(?:peru|per|pairu)\s+",
-        r"(?:\s+(?:andi|aandi|undhi|undi))+$",
+        r"\s+(andi|aandi|undhi|undi)$",
     ),
     "kn-IN": _t(
         "kn-IN",
         "ನಮ್ಮ ಹೊಸ ಆ್ಯಪ್ ಹೆಸರು {name} ಆಗಿದೆ",
         r"^(?:namma|nama)?\s*(?:hosa|hosaa)?\s*(?:app|aap|ep)?\s*(?:hesaru|hesru)\s+",
-        r"(?:\s+(?:aagide|agide|ide))+$",
+        r"\s+(aagide|agide|ide)$",
     ),
     "en-IN": _t(
         "en-IN",
         "Our new app is called {name} today.",
         r"^(?:our|the|a)?\s*(?:new)?\s*(?:app|aap)?\s*(?:is)?\s*(?:called|named)\s+",
-        r"(?:\s+(?:today|now))+$",
+        r"\s+(today|now)$",
     ),
 }
 
@@ -101,37 +101,37 @@ CREATOR_CARRIERS: dict[str, CarrierTemplate] = {
         "hi-IN",
         "हमारा नया पॉडकास्ट {name} है",
         r"^(?:hamara|hamari|hamaara|mera)?\s*(?:naya|nayi)?\s*(?:podcast|podkast|show)\s+",
-        r"(?:\s+(?:hai|hain|he))+$",
+        r"\s+(hai|hain|he)$",
     ),
     "ta-IN": _t(
         "ta-IN",
         "எங்கள் புதிய பாட்காஸ்ட் {name} ஆகும்",
         r"^(?:engal|engaludaiya|indha)?\s*(?:pudhiya|puthiya|pudiya)?\s*(?:podcast|podkast|paatkaast|show)\s+",
-        r"(?:\s+(?:aagum|agum|aakum|akum))+$",
+        r"\s+(aagum|agum|aakum|akum)$",
     ),
     "mr-IN": _t(
         "mr-IN",
         "आमचे नवीन पॉडकास्ट {name} आहे",
         r"^(?:aamche|amche|amcha|aamcha)?\s*(?:navin|naveen)?\s*(?:podcast|podkast|show)\s+",
-        r"(?:\s+(?:aahe|ahe))+$",
+        r"\s+(aahe|ahe)$",
     ),
     "te-IN": _t(
         "te-IN",
         "మా కొత్త పాడ్కాస్ట్ పేరు {name} అండి",
         r"^(?:maa|ma)?\s*(?:kotta|kottha|kotha)?\s*(?:podcast|podkast|paatkaast)?\s*(?:peru|per|pairu)\s+",
-        r"(?:\s+(?:andi|aandi|undhi|undi))+$",
+        r"\s+(andi|aandi|undhi|undi)$",
     ),
     "kn-IN": _t(
         "kn-IN",
         "ನಮ್ಮ ಹೊಸ ಪಾಡ್ಕ್ಯಾಸ್ಟ್ ಹೆಸರು {name} ಆಗಿದೆ",
         r"^(?:namma|nama)?\s*(?:hosa|hosaa)?\s*(?:podcast|podkast|paadkyast)?\s*(?:hesaru|hesru)\s+",
-        r"(?:\s+(?:aagide|agide|ide))+$",
+        r"\s+(aagide|agide|ide)$",
     ),
     "en-IN": _t(
         "en-IN",
         "Welcome to the {name} podcast today.",
         r"^(?:welcome\s+to\s+the|this\s+is\s+the|listen\s+to\s+the)\s+",
-        r"(?:\s+(?:podcast|show|today|now))+$",
+        r"\s+(podcast|show|today|now)$",
     ),
 }
 
@@ -140,37 +140,37 @@ D2C_CARRIERS: dict[str, CarrierTemplate] = {
         "hi-IN",
         "हमारा नया ब्रांड {name} है",
         r"^(?:hamara|hamari|hamaara|mera)?\s*(?:naya|nayi)?\s*(?:brand|braand)\s+",
-        r"(?:\s+(?:hai|hain|he))+$",
+        r"\s+(hai|hain|he)$",
     ),
     "ta-IN": _t(
         "ta-IN",
         "எங்கள் புதிய பிராண்ட் {name} ஆகும்",
         r"^(?:engal|engaludaiya|indha)?\s*(?:pudhiya|puthiya|pudiya)?\s*(?:brand|braand|piraand)\s+",
-        r"(?:\s+(?:aagum|agum|aakum|akum))+$",
+        r"\s+(aagum|agum|aakum|akum)$",
     ),
     "mr-IN": _t(
         "mr-IN",
         "आमचा नवीन ब्रँड {name} आहे",
         r"^(?:aamcha|amcha|aamche|amche)?\s*(?:navin|naveen)?\s*(?:brand|braand)\s+",
-        r"(?:\s+(?:aahe|ahe))+$",
+        r"\s+(aahe|ahe)$",
     ),
     "te-IN": _t(
         "te-IN",
         "మా కొత్త బ్రాండ్ పేరు {name} అండి",
         r"^(?:maa|ma)?\s*(?:kotta|kottha|kotha)?\s*(?:brand|braand)?\s*(?:peru|per|pairu)\s+",
-        r"(?:\s+(?:andi|aandi|undhi|undi))+$",
+        r"\s+(andi|aandi|undhi|undi)$",
     ),
     "kn-IN": _t(
         "kn-IN",
         "ನಮ್ಮ ಹೊಸ ಬ್ರಾಂಡ್ ಹೆಸರು {name} ಆಗಿದೆ",
         r"^(?:namma|nama)?\s*(?:hosa|hosaa)?\s*(?:brand|braand)?\s*(?:hesaru|hesru)\s+",
-        r"(?:\s+(?:aagide|agide|ide))+$",
+        r"\s+(aagide|agide|ide)$",
     ),
     "en-IN": _t(
         "en-IN",
         "Our new brand is called {name} today.",
         r"^(?:our|the|a)?\s*(?:new)?\s*(?:brand)?\s*(?:is)?\s*(?:called|named)\s+",
-        r"(?:\s+(?:today|now))+$",
+        r"\s+(today|now)$",
     ),
 }
 
@@ -179,37 +179,37 @@ APP_TAGLINE_CARRIERS: dict[str, CarrierTemplate] = {
         "hi-IN",
         "आज ही आजमाएं {name} ऐप",
         r"^(?:aaj|aj)?\s*(?:hi)?\s*(?:aazmayein|azmayein|azmayen|aajmaye|try)\s+",
-        r"(?:\s+(?:app|aap|ep|hai))+$",
+        r"\s+(app|aap|ep|hai)$",
     ),
     "ta-IN": _t(
         "ta-IN",
         "இன்றே பயன்படுத்துங்கள் {name} ஆப்",
         r"^(?:indrai|indre|inre)?\s*(?:payanpaduthungal|payanpadutungal|try)\s+",
-        r"(?:\s+(?:app|aap|ep|aagum))+$",
+        r"\s+(app|aap|ep|aagum)$",
     ),
     "mr-IN": _t(
         "mr-IN",
         "आजच वापरा {name} ॲप",
         r"^(?:aajach|ajach|aajch)?\s*(?:vaapara|vapara|wapra|try)\s+",
-        r"(?:\s+(?:app|aap|ep|aahe))+$",
+        r"\s+(app|aap|ep|aahe)$",
     ),
     "te-IN": _t(
         "te-IN",
         "ఈరోజే వాడండి {name} యాప్",
         r"^(?:iroje|eeroje|eroje)?\s*(?:vaadandi|vadandi|wadandi|try)\s+",
-        r"(?:\s+(?:app|yaap|yap|aap|andi))+$",
+        r"\s+(app|yaap|yap|aap|andi)$",
     ),
     "kn-IN": _t(
         "kn-IN",
         "ಇಂದೇ ಬಳಸಿ {name} ಆ್ಯಪ್",
         r"^(?:inde|indhe)?\s*(?:balasi|balisi|try)\s+",
-        r"(?:\s+(?:app|aap|ep|aagide))+$",
+        r"\s+(app|aap|ep|aagide)$",
     ),
     "en-IN": _t(
         "en-IN",
         "Try {name} right now.",
         r"^(?:please\s+)?(?:try|download|use)\s+",
-        r"(?:\s+(?:right\s+now|now|today))+$",
+        r"\s+(right\s+now|now|today)$",
     ),
 }
 
@@ -265,16 +265,59 @@ def render_carrier_sentence(name: str, preset_id: PresetId, lang: str) -> str:
     return PRESETS[preset_id].carriers[lang].template.format(name=name)
 
 
-def strip_carrier_transcript(transcript: str, preset_id: PresetId, lang: str) -> tuple[str, bool]:
-    """Deterministically strip carrier prefix/suffix from saaras:v4 translit output."""
+def _normalize_words(text: str) -> list[str]:
+    cleaned = re.sub(r"[^\w\s'-]", " ", text.lower())
+    return re.sub(r"\s+", " ", cleaned).strip().split()
+
+
+def _count_trailing_phrase(words: list[str], phrase_words: list[str]) -> int:
+    plen = len(phrase_words)
+    if plen == 0:
+        return 0
+    count = 0
+    end = len(words)
+    while end >= plen and words[end - plen : end] == phrase_words:
+        count += 1
+        end -= plen
+    return count
+
+
+def strip_carrier_transcript(
+    transcript: str,
+    preset_id: PresetId,
+    lang: str,
+    *,
+    expected_name: str | None = None,
+) -> tuple[str, bool]:
+    """Deterministically strip carrier prefix/suffix while protecting candidate tail words."""
     template = PRESETS[preset_id].carriers[lang]
     cleaned = re.sub(r"[^\w\s'-]", " ", transcript.lower())
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     if not cleaned:
         return "", False
+
     after_prefix, n_pre = template.prefix_re.subn("", cleaned, count=1)
-    after_suffix, n_suf = template.suffix_re.subn("", after_prefix.strip(), count=1)
-    stripped = after_suffix.strip()
+    current = after_prefix.strip()
+    expected_words = _normalize_words(expected_name) if expected_name else []
+
+    n_suf = 0
+    while current:
+        match = template.suffix_step_re.search(current)
+        if not match:
+            break
+        phrase_words = _normalize_words(match.group(1))
+        if expected_words:
+            expected_tail = _count_trailing_phrase(expected_words, phrase_words)
+            current_tail = _count_trailing_phrase(_normalize_words(current), phrase_words)
+            if current_tail <= expected_tail:
+                break
+        next_val = current[: match.start()].strip()
+        if not next_val:
+            break
+        current = next_val
+        n_suf += 1
+
+    stripped = current.strip()
     matched = (n_pre > 0 or n_suf > 0) and bool(stripped)
     return (stripped if stripped else cleaned), matched
 

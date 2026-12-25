@@ -42,6 +42,7 @@ from app.schemas import (
 
 PASS_THRESHOLD_PCT = 80.0
 FATAL_ERRORS = (SarvamPaymentRequiredError, SarvamAuthError, SarvamDailyLimitError)
+NO_FALLBACK_STATUS_CODES = frozenset({400, 401, 402, 403})
 
 
 class AcousticOrchestrator:
@@ -88,9 +89,13 @@ class AcousticOrchestrator:
                         fallback_wav=False,
                     )
                 except SarvamClientError as exc:
-                    if isinstance(exc, FATAL_ERRORS) or channel != "phone_8khz":
+                    if (
+                        isinstance(exc, FATAL_ERRORS)
+                        or exc.status_code in NO_FALLBACK_STATUS_CODES
+                        or channel != "phone_8khz"
+                    ):
                         raise
-                    # Automatic labeled fallback from mulaw to 8kHz wav if telephony codec fails
+                    # Automatic labeled fallback from mulaw to 8kHz wav for transient/codec failures
                     wav_bytes, ch_applied, disclosure, _, _ = await self.client.synthesize_tts(
                         text=carrier_text,
                         language_code=voice.lang,
@@ -130,7 +135,12 @@ class AcousticOrchestrator:
                 "LIVE",
             )
 
-        stripped, strip_matched = strip_carrier_transcript(clip.raw_transcript, preset_id, voice.lang)
+        stripped, strip_matched = strip_carrier_transcript(
+            clip.raw_transcript,
+            preset_id,
+            voice.lang,
+            expected_name=name,
+        )
         scored = score_region_transcript(name, stripped, voice.label)
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         return (
@@ -178,29 +188,33 @@ class AcousticOrchestrator:
         include_prism: bool = True,
         rationale: str | None = None,
     ) -> tuple[NameResult, str, ModeDisclosure, bool]:
-        """Evaluate one candidate name across the requested voices (+ optional Prism)."""
+        """Evaluate one candidate name across requested voices and optional Prism concurrently."""
         preset = get_preset(preset_id)
-        cell_coros = [
-            self._run_region_cell(name=name, voice=voice, preset_id=preset_id, channel=channel)
+        cell_tasks: list[asyncio.Task[tuple[RegionCellResult, str, ModeDisclosure]]] = [
+            asyncio.create_task(
+                self._run_region_cell(name=name, voice=voice, preset_id=preset_id, channel=channel)
+            )
             for voice in voices
         ]
-        tasks: list[asyncio.Task[Any]] = [asyncio.create_task(coro) for coro in cell_coros]
         prism_task: asyncio.Task[PrismAssessment] | None = (
             asyncio.create_task(self._run_prism_safe(name=name, category=preset.prism_category))
             if include_prism
             else None
         )
 
-        all_tasks: list[asyncio.Task[Any]] = [*tasks, *([prism_task] if prism_task else [])]
+        # Monitor regional tasks and Prism together so a fatal error on either path cancels all siblings immediately
+        all_tasks: list[asyncio.Task[Any]] = [*cell_tasks, *([prism_task] if prism_task else [])]
         try:
-            cell_outputs = await asyncio.gather(*tasks)
-            prism_result = await prism_task if prism_task else None
+            combined = await asyncio.gather(*all_tasks)
         except BaseException:
             for t in all_tasks:
                 if not t.done():
                     t.cancel()
             await asyncio.gather(*all_tasks, return_exceptions=True)
             raise
+
+        cell_outputs = combined[: len(cell_tasks)]
+        prism_result: PrismAssessment | None = combined[len(cell_tasks)] if prism_task else None
 
         cells: list[RegionCellResult] = []
         channel_applied = "phone_8khz_mulaw" if channel == "phone_8khz" else "clean_16khz_wav"
@@ -247,115 +261,118 @@ class AcousticOrchestrator:
     async def run_telephone_test(self, req: TelephoneTestRequest) -> TelephoneTestResponse:
         """Run 1–5 candidate names across all 6 regional voices + sarvam-prism and rank them."""
         t0 = time.perf_counter()
-        calls_before = self.client.total_upstream_calls
         run_id = uuid.uuid4().hex[:12]
 
-        name_results: list[NameResult] = []
-        channel_applied = "phone_8khz_mulaw" if req.channel == "phone_8khz" else "clean_16khz_wav"
-        mode_disclosure: ModeDisclosure = "LIVE"
-        any_failure = False
-        any_ok = False
-        warnings: list[str] = []
+        with self.client.track_run_calls() as run_calls:
+            name_results: list[NameResult] = []
+            channel_applied = "phone_8khz_mulaw" if req.channel == "phone_8khz" else "clean_16khz_wav"
+            mode_disclosure: ModeDisclosure = "LIVE"
+            any_failure = False
+            any_ok = False
+            warnings: list[str] = []
 
-        for name in req.names:
-            nr, ch_applied, disclosure, had_failure = await self.evaluate_name(
-                name=name,
-                preset_id=req.preset_id,
-                channel=req.channel,
-                voices=REGION_VOICES,
-                include_prism=True,
+            for name in req.names:
+                nr, ch_applied, disclosure, had_failure = await self.evaluate_name(
+                    name=name,
+                    preset_id=req.preset_id,
+                    channel=req.channel,
+                    voices=REGION_VOICES,
+                    include_prism=True,
+                )
+                name_results.append(nr)
+                if disclosure == "FALLBACK":
+                    mode_disclosure = "FALLBACK"
+                    channel_applied = ch_applied
+                elif mode_disclosure != "FALLBACK":
+                    channel_applied = ch_applied
+                any_failure = any_failure or had_failure
+                if any(c.status == "OK" for c in nr.cells):
+                    any_ok = True
+
+            ranked = sorted(
+                name_results,
+                key=lambda item: (
+                    0 if any(c.status == "OK" for c in item.cells) else 1,
+                    -item.overall_survival_pct,
+                    -item.passed_regions,
+                ),
             )
-            name_results.append(nr)
-            if disclosure == "FALLBACK":
-                mode_disclosure = "FALLBACK"
-                channel_applied = ch_applied
-            elif mode_disclosure != "FALLBACK":
-                channel_applied = ch_applied
-            any_failure = any_failure or had_failure
-            if any(c.status == "OK" for c in nr.cells):
-                any_ok = True
+            for idx, item in enumerate(ranked, start=1):
+                item.rank = idx
 
-        # Rank descending by overall survival %, then passed_regions
-        ranked = sorted(
-            name_results,
-            key=lambda item: (-item.overall_survival_pct, -item.passed_regions),
-        )
-        for idx, item in enumerate(ranked, start=1):
-            item.rank = idx
+            status: RunStatus
+            if not any_ok:
+                status = "ERROR"
+                warnings.append("All regional voices failed to complete. Retry when upstream recovers.")
+            elif any_failure:
+                status = "PARTIAL"
+                warnings.append("Some regional checks failed; completed cells are shown with per-cell retry.")
+            else:
+                status = "COMPLETE"
 
-        status: RunStatus
-        if not any_ok:
-            status = "ERROR"
-            warnings.append("All regional voices failed to complete. Retry when upstream recovers.")
-        elif any_failure:
-            status = "PARTIAL"
-            warnings.append("Some regional checks failed; completed cells are shown with per-cell retry.")
-        else:
-            status = "COMPLETE"
+            if mode_disclosure == "FALLBACK":
+                warnings.append("Phone 8kHz mulaw fell back to 8kHz WAV for one or more clips.")
 
-        if mode_disclosure == "FALLBACK":
-            warnings.append("Phone 8kHz mulaw fell back to 8kHz WAV for one or more clips.")
-
-        return TelephoneTestResponse(
-            run_id=run_id,
-            status=status,
-            preset_id=req.preset_id,
-            channel_requested=req.channel,
-            channel_applied=channel_applied,
-            mode_disclosure=mode_disclosure,
-            timing_ms=round((time.perf_counter() - t0) * 1000.0, 1),
-            upstream_calls_used=self.client.total_upstream_calls - calls_before,
-            results=ranked,
-            warnings=warnings,
-        )
+            return TelephoneTestResponse(
+                run_id=run_id,
+                status=status,
+                preset_id=req.preset_id,
+                channel_requested=req.channel,
+                channel_applied=channel_applied,
+                mode_disclosure=mode_disclosure,
+                timing_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                upstream_calls_used=run_calls[0],
+                results=ranked,
+                warnings=warnings,
+            )
 
     async def run_name_surgery_retest(self, req: NameSurgeryRetestRequest) -> NameSurgeryRetestResponse:
         """Re-test an edited candidate name on 1 targeted voice (<=4s) or all 6 voices."""
         t0 = time.perf_counter()
-        calls_before = self.client.total_upstream_calls
         run_id = uuid.uuid4().hex[:12]
 
-        voices = (
-            tuple(VOICE_BY_LANG[lang] for lang in req.target_langs)
-            if req.target_langs
-            else REGION_VOICES
-        )
-        nr, ch_applied, disclosure, had_failure = await self.evaluate_name(
-            name=req.edited_name,
-            preset_id=req.preset_id,
-            channel=req.channel,
-            voices=voices,
-            include_prism=(req.target_langs is None),
-        )
+        with self.client.track_run_calls() as run_calls:
+            voices = (
+                tuple(VOICE_BY_LANG[lang] for lang in req.target_langs)
+                if req.target_langs
+                else REGION_VOICES
+            )
+            nr, ch_applied, disclosure, had_failure = await self.evaluate_name(
+                name=req.edited_name,
+                preset_id=req.preset_id,
+                channel=req.channel,
+                voices=voices,
+                include_prism=(req.target_langs is None),
+            )
 
-        ok_cells = [c for c in nr.cells if c.status == "OK"]
-        status: RunStatus = "ERROR" if not ok_cells else ("PARTIAL" if had_failure else "COMPLETE")
+            ok_cells = [c for c in nr.cells if c.status == "OK"]
+            status: RunStatus = "ERROR" if not ok_cells else ("PARTIAL" if had_failure else "COMPLETE")
 
-        failed_spans: list[DiffSpan] = []
-        worst_cell: RegionCellResult | None = None
-        for cell in ok_cells:
-            for span in cell.diff_spans:
-                if span.kind != "equal":
-                    failed_spans.append(span)
-            if worst_cell is None or (cell.survival_pct or 0.0) < (worst_cell.survival_pct or 0.0):
-                worst_cell = cell
+            failed_spans: list[DiffSpan] = []
+            worst_cell: RegionCellResult | None = None
+            for cell in ok_cells:
+                for span in cell.diff_spans:
+                    if span.kind != "equal":
+                        failed_spans.append(span)
+                if worst_cell is None or (cell.survival_pct or 0.0) < (worst_cell.survival_pct or 0.0):
+                    worst_cell = cell
 
-        explanation = (
-            worst_cell.explanation
-            if worst_cell is not None
-            else "Unable to complete regional re-test."
-        )
+            explanation = (
+                worst_cell.explanation
+                if worst_cell is not None
+                else "Unable to complete regional re-test."
+            )
 
-        return NameSurgeryRetestResponse(
-            run_id=run_id,
-            status=status,
-            original_name=req.original_name,
-            edited_name=req.edited_name,
-            channel_applied=ch_applied,
-            mode_disclosure=disclosure,
-            timing_ms=round((time.perf_counter() - t0) * 1000.0, 1),
-            upstream_calls_used=self.client.total_upstream_calls - calls_before,
-            name_result=nr,
-            explanation=explanation,
-            failed_spans=failed_spans,
-        )
+            return NameSurgeryRetestResponse(
+                run_id=run_id,
+                status=status,
+                original_name=req.original_name,
+                edited_name=req.edited_name,
+                channel_applied=ch_applied,
+                mode_disclosure=disclosure,
+                timing_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                upstream_calls_used=run_calls[0],
+                name_result=nr,
+                explanation=explanation,
+                failed_spans=failed_spans,
+            )

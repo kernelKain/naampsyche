@@ -73,3 +73,32 @@ def test_carrier_stripping_handles_all_6_languages_and_repeated_suffix() -> None
 def test_ambiguous_letters_preserved_in_normalizer() -> None:
     assert normalize_indic_roman("Xyliq") != normalize_indic_roman("Zylic")
     assert normalize_indic_roman("Qwikr") != normalize_indic_roman("Quikr")
+
+
+def test_repeated_digits_preserved_in_normalizer_and_cer() -> None:
+    assert normalize_indic_roman("A11") != normalize_indic_roman("A1")
+    outcome = score_region_transcript("A11", "A1", "English (IN)")
+    assert outcome.cer > 0.0
+    assert outcome.survival_pct < 100.0
+    assert outcome.failed_indices
+
+
+def test_benign_deleted_h_forgiven_while_real_mismatch_flagged() -> None:
+    outcome = score_region_transcript("Xylith", "Zylit", "Hindi")
+    assert 0 in outcome.failed_indices  # 'X' -> 'Z' must remain flagged
+    assert 5 not in outcome.failed_indices  # benign 'th' -> 't' deleted 'h' must not be flagged
+
+
+def test_candidate_aware_suffix_stripping_preserves_candidate_tail_words() -> None:
+    cases = [
+        ("startup", "en-IN", "Our new app is called Pay Now today.", "Pay Now", "pay now"),
+        ("startup", "en-IN", "Our new app is called News Today today.", "News Today", "news today"),
+        ("creator", "en-IN", "Welcome to the Tech Podcast podcast today.", "Tech Podcast", "tech podcast"),
+        ("startup", "en-IN", "Our new app is called Vayu Today Today.", "Vaayu", "vayu"),
+    ]
+    for preset_id, lang, raw, expected, want in cases:
+        stripped, matched = strip_carrier_transcript(
+            raw, preset_id, lang, expected_name=expected  # type: ignore[arg-type]
+        )
+        assert matched is True
+        assert stripped == want, f"Expected '{want}', got '{stripped}' for {expected} / {raw}"

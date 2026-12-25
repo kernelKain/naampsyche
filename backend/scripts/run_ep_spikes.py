@@ -269,7 +269,7 @@ async def tts_call(
             speech_sample_rate=sample_rate,
             model="bulbul:v4-flash",
             output_audio_codec=codec,
-            request_options={"timeout_in_seconds": 10},
+            request_options={"timeout_in_seconds": 10, "max_retries": 0},
         )
     except ApiError as exc:
         guard.check_api_error(exc)
@@ -296,7 +296,7 @@ async def asr_call(
             model="saaras:v4",
             mode="translit",
             language_code=language_code,
-            request_options={"timeout_in_seconds": 10},
+            request_options={"timeout_in_seconds": 10, "max_retries": 0},
         )
     except ApiError as exc:
         guard.check_api_error(exc)
@@ -357,7 +357,7 @@ async def prism_call(
             model="sarvam-prism",
             state=state,
             questions=questions,
-            request_options={"timeout_in_seconds": 12},
+            request_options={"timeout_in_seconds": 12, "max_retries": 0},
         )
     except ApiError as exc:
         guard.check_api_error(exc)
@@ -403,7 +403,7 @@ async def llm_mutate_call(
             reasoning_effort="none",
             max_tokens=300,
             response_format={"type": "json_object"},
-            request_options={"timeout_in_seconds": 15},
+            request_options={"timeout_in_seconds": 15, "max_retries": 0},
         )
     except ApiError as exc:
         guard.check_api_error(exc)
@@ -645,8 +645,43 @@ async def run_ep04(client: AsyncSarvamAI, guard: CallGuard, use_mulaw: bool = Tr
     # 1 bounded R3 test: generate mutations for Xyliq and test top 2 (keeping total calls well under 195)
     t_mut = time.perf_counter()
     llm_res, llm_ms = await llm_mutate_call(client, guard, name="Xyliq")
-    parsed = json.loads(llm_res["raw_content"])
-    mutations = [m["name"] for m in parsed.get("mutations", []) if isinstance(m, dict) and m.get("name")][:2]
+    import sys
+
+    from pydantic import BaseModel, ValidationError, field_validator
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from app.schemas import validate_candidate_name
+
+    class _MutationCandidate(BaseModel):
+        name: str
+
+        @field_validator("name")
+        @classmethod
+        def _check_name(cls, value: str) -> str:
+            return validate_candidate_name(value)
+
+    try:
+        parsed = json.loads(llm_res["raw_content"])
+    except json.JSONDecodeError:
+        parsed = {}
+    raw_mutations = parsed.get("mutations", []) if isinstance(parsed, dict) else []
+    mutations: list[str] = []
+    seen_muts: set[str] = {"xyliq"}
+    if isinstance(raw_mutations, list):
+        for item in raw_mutations:
+            if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+                continue
+            try:
+                clean = _MutationCandidate(name=item["name"]).name
+            except ValidationError:
+                print(f"  Skipping invalid LLM mutation candidate: {item['name']!r}")
+                continue
+            if clean.lower() not in seen_muts:
+                seen_muts.add(clean.lower())
+                mutations.append(clean)
+            if len(mutations) >= 2:
+                break
+
     sem = asyncio.Semaphore(6)
     mut_scores: dict[str, float] = {}
     for mname in mutations:
@@ -659,9 +694,12 @@ async def run_ep04(client: AsyncSarvamAI, guard: CallGuard, use_mulaw: bool = Tr
         mut_scores[mname] = round(sum(c["survival_pct"] for c in mcells) / len(mcells), 1)
     r3_wall_ms = round((time.perf_counter() - t_mut) * 1000, 1)
     print(f"  Bounded R3 (105B + {len(mutations)} mutations): {mut_scores} in {r3_wall_ms}ms (llm={llm_ms}ms)")
-    passed = timings["sem_4"]["wall_ms"] <= 15000 and timings["sem_6"]["wall_ms"] <= 15000
+    concurrency_passed = timings["sem_4"]["wall_ms"] <= 15000 and timings["sem_6"]["wall_ms"] <= 15000
+    mutation_passed = bool(mut_scores)
     return {
-        "status": "PASS" if passed else "SLOW",
+        "status": "PASS" if (concurrency_passed and mutation_passed) else "FAIL",
+        "concurrency_status": "PASS" if concurrency_passed else "SLOW",
+        "mutation_status": "PASS" if mutation_passed else "FAIL",
         "timings": timings,
         "r3_llm_ms": llm_ms,
         "r3_total_ms": r3_wall_ms,

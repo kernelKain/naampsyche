@@ -16,7 +16,7 @@ class RateLimitExceededError(Exception):
 
 
 class SlidingWindowRateLimiter:
-    """Bounded per-IP sliding-window limiter (default <=10 tests / <=4 Fix My Name per 10m)."""
+    """Bounded per-IP sliding-window limiter (fail-closed under active bucket saturation)."""
 
     def __init__(
         self,
@@ -32,7 +32,7 @@ class SlidingWindowRateLimiter:
             "fix_my_name": max(1, fix_my_name_limit),
         }
         self.window_seconds = window_seconds
-        self.max_tracked_keys = max_tracked_keys
+        self.max_tracked_keys = max(1, max_tracked_keys)
         self._buckets: dict[tuple[str, str], deque[float]] = {}
 
     def check_and_record(self, ip: str, bucket: str) -> None:
@@ -43,6 +43,14 @@ class SlidingWindowRateLimiter:
 
         if key not in self._buckets and len(self._buckets) >= self.max_tracked_keys:
             self._prune_stale(cutoff)
+            if len(self._buckets) >= self.max_tracked_keys:
+                # Never evict an active bucket; fail closed until an active window expires
+                earliest = min(dq[0] for dq in self._buckets.values() if dq)
+                retry_after = max(1, math.ceil(earliest + self.window_seconds - now))
+                raise RateLimitExceededError(
+                    "Service is handling peak rate-limited traffic. Please retry shortly.",
+                    retry_after_s=retry_after,
+                )
 
         timestamps = self._buckets.setdefault(key, deque())
         while timestamps and timestamps[0] <= cutoff:
@@ -65,7 +73,3 @@ class SlidingWindowRateLimiter:
         ]
         for key in stale_keys:
             self._buckets.pop(key, None)
-        if len(self._buckets) >= self.max_tracked_keys:
-            # Drop oldest bucket deterministically if all are active
-            oldest_key = next(iter(self._buckets))
-            self._buckets.pop(oldest_key, None)

@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -124,12 +124,16 @@ def create_app(
         if assets_dir.is_dir():
             app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
+        resolved_dist = dist_dir.resolve()
+
         @app.get("/{full_path:path}", include_in_schema=False)
         async def serve_spa(full_path: str) -> FileResponse:
-            candidate = (dist_dir / full_path).resolve()
-            if full_path and candidate.is_file() and str(candidate).startswith(str(dist_dir.resolve())):
+            if full_path == "api" or full_path.startswith("api/"):
+                raise HTTPException(status_code=404, detail="API route not found.")
+            candidate = (resolved_dist / full_path).resolve()
+            if full_path and candidate.is_file() and candidate.is_relative_to(resolved_dist):
                 return FileResponse(candidate)
-            return FileResponse(dist_dir / "index.html")
+            return FileResponse(resolved_dist / "index.html")
 
     return app
 

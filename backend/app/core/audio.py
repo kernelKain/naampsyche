@@ -92,8 +92,14 @@ class CachedClip:
         return len(self.audio_bytes) + len(self.raw_transcript.encode("utf-8"))
 
 
+@dataclass
+class _InFlightSlot:
+    task: asyncio.Task[CachedClip]
+    waiters: int = 0
+
+
 class AudioLRUCache:
-    """Bounded in-memory SHA-1 LRU cache with per-key asyncio single-flight deduplication."""
+    """Bounded in-memory SHA-1 LRU cache with independent-task single-flight deduplication."""
 
     def __init__(
         self,
@@ -104,7 +110,7 @@ class AudioLRUCache:
         self.max_bytes = max(1024, max_bytes)
         self._entries: OrderedDict[str, CachedClip] = OrderedDict()
         self._total_bytes: int = 0
-        self._inflight: dict[str, asyncio.Future[CachedClip]] = {}
+        self._inflight: dict[str, _InFlightSlot] = {}
 
     @property
     def entry_count(self) -> int:
@@ -147,29 +153,37 @@ class AudioLRUCache:
         sha1: str,
         producer: Callable[[], Awaitable[CachedClip]],
     ) -> tuple[CachedClip, bool]:
-        """Return (entry, cache_hit) with single-flight coalescing across concurrent callers."""
+        """Return (entry, cache_hit) with independent producer task and waiter refcounting."""
         cached = self.get(sha1)
         if cached is not None:
             return cached, True
 
-        existing_future = self._inflight.get(sha1)
-        if existing_future is not None:
-            entry = await asyncio.shield(existing_future)
-            return entry, True
+        slot = self._inflight.get(sha1)
+        joined = slot is not None
+        if slot is None:
 
-        loop = asyncio.get_running_loop()
-        future: asyncio.Future[CachedClip] = loop.create_future()
-        self._inflight[sha1] = future
+            async def _run_and_store() -> CachedClip:
+                try:
+                    entry = await producer()
+                    self.put(entry)
+                    return entry
+                finally:
+                    current = self._inflight.get(sha1)
+                    if current is not None and current.task is asyncio.current_task():
+                        self._inflight.pop(sha1, None)
+
+            task = asyncio.create_task(_run_and_store())
+            slot = _InFlightSlot(task=task, waiters=0)
+            self._inflight[sha1] = slot
+
+        slot.waiters += 1
         try:
-            entry = await producer()
-            self.put(entry)
-            if not future.done():
-                future.set_result(entry)
-            return entry, False
-        except BaseException as exc:
-            if not future.done():
-                future.set_exception(exc)
-                future.exception()  # Prevent 'Future exception was never retrieved' warning
-            raise
+            entry = await asyncio.shield(slot.task)
+            return entry, joined
         finally:
-            self._inflight.pop(sha1, None)
+            slot.waiters -= 1
+            if slot.waiters <= 0 and not slot.task.done():
+                slot.task.cancel()
+                if self._inflight.get(sha1) is slot:
+                    self._inflight.pop(sha1, None)
+                await asyncio.gather(slot.task, return_exceptions=True)

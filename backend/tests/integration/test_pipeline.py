@@ -51,8 +51,7 @@ class FakeSarvamClient(SarvamClient):
         channel: ChannelType,
         fallback_wav: bool = False,
     ) -> tuple[bytes, str, ModeDisclosure, float, str | None]:
-        self.daily_breaker.consume(1)
-        self.total_upstream_calls += 1
+        self._record_upstream_attempt()
         self.tts_calls += 1
         if self.tts_delay_s:
             await asyncio.sleep(self.tts_delay_s)
@@ -73,8 +72,7 @@ class FakeSarvamClient(SarvamClient):
         wav_bytes: bytes,
         language_code: str,
     ) -> tuple[str, float, str | None]:
-        self.daily_breaker.consume(1)
-        self.total_upstream_calls += 1
+        self._record_upstream_attempt()
         self.asr_calls += 1
         # Deterministic realistic translit transcripts per language
         by_lang = {
@@ -88,8 +86,7 @@ class FakeSarvamClient(SarvamClient):
         return by_lang[language_code].format(word=self._current_word), 5.0, "req_asr"
 
     async def evaluate_prism(self, *, name: str, category: str) -> PrismAssessment:
-        self.daily_breaker.consume(1)
-        self.total_upstream_calls += 1
+        self._record_upstream_attempt()
         self.prism_calls += 1
         is_kiki = name.lower() == "xyliq"
         return PrismAssessment(
@@ -304,6 +301,114 @@ async def test_client_retry_policy_zero_retries_on_402_and_one_retry_on_503() ->
             raise ApiError(status_code=503, body={"error": "overloaded"})
         return "recovered"
 
-    result = await client._call_with_retry("tts", fail_503_once)
+    client_503 = SarvamClient(api_key="fake-test-key", daily_breaker=DailyCallBreaker(50), retry_base_delay_s=0.0)
+    result = await client_503._call_with_retry("tts", fail_503_once)
     assert result == "recovered"
     assert attempts_503 == 2  # Exactly 1 retry on 5xx
+
+
+async def test_single_flight_survives_first_caller_cancellation() -> None:
+    cache = AudioLRUCache()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def slow_producer() -> CachedClip:
+        nonlocal calls
+        calls += 1
+        started.set()
+        await release.wait()
+        return CachedClip(
+            sha1="a" * 40,
+            audio_bytes=b"RIFF",
+            raw_transcript="ok",
+            channel_applied="phone_8khz_mulaw",
+            mode_disclosure="LIVE",
+        )
+
+    caller1 = asyncio.create_task(cache.get_or_compute("a" * 40, slow_producer))
+    await started.wait()
+    caller2 = asyncio.create_task(cache.get_or_compute("a" * 40, slow_producer))
+    await asyncio.sleep(0)
+
+    caller1.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller1
+
+    release.set()
+    entry, joined = await caller2
+    assert joined is True
+    assert entry.raw_transcript == "ok"
+    assert calls == 1
+
+
+async def test_402_activates_credit_pause_latch_without_burning_daily_breaker() -> None:
+    from sarvamai.core.api_error import ApiError
+
+    breaker = DailyCallBreaker(50)
+    client = SarvamClient(api_key="fake-test-key", daily_breaker=breaker, retry_base_delay_s=0.0)
+
+    async def fail_402() -> str:
+        raise ApiError(status_code=402, body={"error": "empty"})
+
+    with pytest.raises(SarvamPaymentRequiredError):
+        await client._call_with_retry("tts", fail_402)
+    assert client.is_credit_paused is True
+    assert breaker.calls_today == 1
+
+    # Second call during pause fails fast without touching upstream or daily breaker
+    called_again = False
+
+    async def should_not_run() -> str:
+        nonlocal called_again
+        called_again = True
+        return "nope"
+
+    with pytest.raises(SarvamPaymentRequiredError):
+        await client._call_with_retry("tts", should_not_run)
+    assert called_again is False
+    assert breaker.calls_today == 1
+
+
+async def test_prism_fatal_402_cancels_sibling_regional_tasks() -> None:
+    class Fast402PrismClient(WordAwareFakeClient):
+        async def evaluate_prism(self, *, name: str, category: str) -> PrismAssessment:
+            raise SarvamPaymentRequiredError("HTTP 402", status_code=402, retryable=False)
+
+    client = Fast402PrismClient(tts_delay_s=1.0)
+    orch = AcousticOrchestrator(client, AudioLRUCache(), semaphore_width=6)
+    req = TelephoneTestRequest(names=["Mithra"], preset_id="startup", channel="phone_8khz")
+    with pytest.raises(SarvamPaymentRequiredError):
+        await orch.run_telephone_test(req)
+    assert client.asr_calls == 0  # Regional tasks cancelled before reaching ASR
+
+
+async def test_per_run_upstream_calls_isolated_across_concurrent_runs() -> None:
+    client = WordAwareFakeClient(tts_delay_s=0.03)
+    orch = AcousticOrchestrator(client, AudioLRUCache(), semaphore_width=6)
+    r1, r2 = await asyncio.gather(
+        orch.run_telephone_test(TelephoneTestRequest(names=["Mithra"], preset_id="startup", channel="phone_8khz")),
+        orch.run_telephone_test(TelephoneTestRequest(names=["Xyliq"], preset_id="startup", channel="phone_8khz")),
+    )
+    # Each 1-name run does 6 TTS + 6 ASR + 1 Prism = 13 calls, isolated from the concurrent run
+    assert r1.upstream_calls_used == 13
+    assert r2.upstream_calls_used == 13
+    assert client.total_upstream_calls == 26
+
+
+async def test_phone_8khz_skips_wav_fallback_on_http_400() -> None:
+    client = WordAwareFakeClient(
+        fail_langs={"hi-IN": SarvamClientError("Bad request", status_code=400, retryable=False)}
+    )
+    orch = AcousticOrchestrator(client, AudioLRUCache(), semaphore_width=6)
+    resp = await orch.run_name_surgery_retest(
+        NameSurgeryRetestRequest(
+            original_name="Xyliq",
+            edited_name="Mithra",
+            preset_id="startup",
+            channel="phone_8khz",
+            target_langs=["hi-IN"],
+        )
+    )
+    assert resp.status == "ERROR"
+    assert client.tts_calls == 1  # Strictly 0 fallback attempts on HTTP 400

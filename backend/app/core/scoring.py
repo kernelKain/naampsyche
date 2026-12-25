@@ -41,11 +41,12 @@ class ScoreOutcome:
 
 
 def normalize_indic_roman(text: str) -> str:
-    """Normalize benign Indic romanization variants without hiding true consonant/vowel drift."""
+    """Normalize benign Indic romanization variants while preserving digits and consonant drift."""
     s = re.sub(r"[^a-z0-9]", "", text.lower())
     for src, dst in INDIC_ROMAN_RULES:
         s = s.replace(src, dst)
-    s = re.sub(r"(.)\1+", r"\1", s)
+    # Collapse repeated letters only — preserve repeated digits such as A11 vs A1
+    s = re.sub(r"([a-z])\1+", r"\1", s)
     return s
 
 
@@ -81,6 +82,7 @@ def compute_letter_diff(expected: str, heard: str, cer: float) -> tuple[list[Dif
         ], []
 
     exp_lower = expected.lower()
+    exp_norm = normalize_indic_roman(expected)
     heard_clean = re.sub(r"\s+", " ", heard.strip())
     heard_lower = heard_clean.lower()
 
@@ -94,15 +96,19 @@ def compute_letter_diff(expected: str, heard: str, cer: float) -> tuple[list[Dif
         if tag == "equal":
             spans.append(DiffSpan(kind="equal", expected=exp_seg, heard=heard_seg, start_idx=i1, end_idx=i2))
         elif tag == "replace":
-            # Forgive pure benign romanization replacements inside a mixed word (e.g. 'th' -> 't')
             if exp_seg and heard_seg and normalize_indic_roman(exp_seg) == normalize_indic_roman(heard_seg):
                 spans.append(DiffSpan(kind="equal", expected=exp_seg, heard=heard_seg, start_idx=i1, end_idx=i2))
             else:
                 spans.append(DiffSpan(kind="replace", expected=exp_seg, heard=heard_seg, start_idx=i1, end_idx=i2))
                 failed_indices.extend(range(i1, i2))
         elif tag == "delete":
-            spans.append(DiffSpan(kind="delete", expected=exp_seg, heard="", start_idx=i1, end_idx=i2))
-            failed_indices.extend(range(i1, i2))
+            # Forgive benign Indic romanization deletions in context (e.g. 'th'->'t' dropping 'h', 'aa'->'a')
+            without_deleted = expected[:i1] + expected[i2:]
+            if without_deleted and normalize_indic_roman(without_deleted) == exp_norm:
+                spans.append(DiffSpan(kind="equal", expected=exp_seg, heard="", start_idx=i1, end_idx=i2))
+            else:
+                spans.append(DiffSpan(kind="delete", expected=exp_seg, heard="", start_idx=i1, end_idx=i2))
+                failed_indices.extend(range(i1, i2))
         elif tag == "insert":
             spans.append(DiffSpan(kind="insert", expected="", heard=heard_seg, start_idx=i1, end_idx=i1))
 

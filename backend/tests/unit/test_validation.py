@@ -73,3 +73,12 @@ def test_name_surgery_validates_target_langs() -> None:
         raise AssertionError("Should have rejected unsupported language fr-FR")
     except ValidationError:
         pass
+
+
+def test_rejects_non_space_whitespace_characters() -> None:
+    for bad in ("Pay\u00a0Now", "Pay\x0bNow", "Pay\x0cNow"):
+        try:
+            TelephoneTestRequest(names=[bad])
+            raise AssertionError(f"Should have rejected non-space whitespace: {bad!r}")
+        except ValidationError:
+            pass

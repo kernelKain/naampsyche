@@ -25,7 +25,7 @@ SUPPORTED_LANGS: tuple[str, ...] = (
 )
 
 PRISM_DISCLAIMER = "Probabilistic check — confirm with a native speaker."
-NAME_ALLOWLIST_RE = re.compile(r"^[A-Za-z0-9\s\-'\.&]+$")
+NAME_ALLOWLIST_RE = re.compile(r"^[A-Za-z0-9 \-'\.&]+$")
 ALNUM_RE = re.compile(r"[A-Za-z0-9]")
 
 

@@ -1,15 +1,17 @@
-"""Bounded async Sarvam AI client with strict timeouts, retry guards, and daily credit shield."""
+"""Bounded async Sarvam AI client with strict timeouts, retry guards, 402 pause latch, and daily credit shield."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
+import contextvars
 import json
 import logging
 import os
 import random
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from typing import Any, TypeVar
 
@@ -35,9 +37,14 @@ TTS_TIMEOUT_S = 8.0
 ASR_TIMEOUT_S = 8.0
 PRISM_TIMEOUT_S = 10.0
 LLM_TIMEOUT_S = 12.0
+CREDIT_PAUSE_COOLDOWN_S = 300.0
 
 NON_RETRYABLE_STATUS_CODES = frozenset({400, 401, 402, 403, 404, 422})
 RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+
+_RUN_CALL_COUNTER: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar(
+    "naampsyche_run_call_counter", default=None
+)
 
 
 class SarvamClientError(Exception):
@@ -134,6 +141,7 @@ class SarvamClient:
         sdk_client: AsyncSarvamAI | None = None,
         daily_breaker: DailyCallBreaker | None = None,
         retry_base_delay_s: float = 0.5,
+        credit_pause_cooldown_s: float = CREDIT_PAUSE_COOLDOWN_S,
     ) -> None:
         resolved_key = (api_key if api_key is not None else os.getenv("SARVAM_API_KEY", "")).strip()
         self._sdk: AsyncSarvamAI | None = sdk_client or (
@@ -141,11 +149,42 @@ class SarvamClient:
         )
         self.daily_breaker = daily_breaker or DailyCallBreaker()
         self.retry_base_delay_s = retry_base_delay_s
+        self.credit_pause_cooldown_s = credit_pause_cooldown_s
+        self._credits_paused_until: float = 0.0
         self.total_upstream_calls: int = 0
 
     @property
     def is_configured(self) -> bool:
         return self._sdk is not None
+
+    @property
+    def is_credit_paused(self) -> bool:
+        return time.monotonic() < self._credits_paused_until
+
+    @contextlib.contextmanager
+    def track_run_calls(self) -> Iterator[list[int]]:
+        """Context-local upstream call counter isolated to the owning run across concurrent requests."""
+        counter = [0]
+        token = _RUN_CALL_COUNTER.set(counter)
+        try:
+            yield counter
+        finally:
+            _RUN_CALL_COUNTER.reset(token)
+
+    def _record_upstream_attempt(self) -> None:
+        self.daily_breaker.consume(1)
+        self.total_upstream_calls += 1
+        counter = _RUN_CALL_COUNTER.get()
+        if counter is not None:
+            counter[0] += 1
+
+    def _check_credit_pause(self) -> None:
+        if self.is_credit_paused:
+            raise SarvamPaymentRequiredError(
+                "Sarvam credits exhausted (HTTP 402). Live requests are temporarily paused.",
+                status_code=402,
+                retryable=False,
+            )
 
     def _require_sdk(self) -> AsyncSarvamAI:
         if self._sdk is None:
@@ -162,15 +201,17 @@ class SarvamClient:
         fn: Callable[[], Awaitable[T]],
     ) -> T:
         """Execute one Sarvam API call with max 1 jittered retry on 429/5xx/connect/timeout only."""
+        self._check_credit_pause()
         for attempt in range(2):
-            self.daily_breaker.consume(1)
-            self.total_upstream_calls += 1
+            self._check_credit_pause()
+            self._record_upstream_attempt()
             try:
                 return await fn()
             except ApiError as exc:
                 status = int(getattr(exc, "status_code", 503) or 503)
                 req_id = _extract_request_id(exc)
                 if status == 402:
+                    self._credits_paused_until = time.monotonic() + self.credit_pause_cooldown_s
                     logger.error("Sarvam %s halted: HTTP 402 (request_id=%s)", operation, req_id)
                     raise SarvamPaymentRequiredError(
                         "Sarvam credits exhausted (HTTP 402). Live requests paused.",
@@ -258,7 +299,7 @@ class SarvamClient:
                 speech_sample_rate=sample_rate,
                 model="bulbul:v4-flash",
                 output_audio_codec=codec,
-                request_options={"timeout_in_seconds": int(TTS_TIMEOUT_S)},
+                request_options={"timeout_in_seconds": int(TTS_TIMEOUT_S), "max_retries": 0},
             ),
         )
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
@@ -282,7 +323,7 @@ class SarvamClient:
                 model="saaras:v4",
                 mode="translit",
                 language_code=language_code,
-                request_options={"timeout_in_seconds": int(ASR_TIMEOUT_S)},
+                request_options={"timeout_in_seconds": int(ASR_TIMEOUT_S), "max_retries": 0},
             ),
         )
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
@@ -350,7 +391,7 @@ class SarvamClient:
                 model="sarvam-prism",
                 state=state,
                 questions=questions,
-                request_options={"timeout_in_seconds": int(PRISM_TIMEOUT_S)},
+                request_options={"timeout_in_seconds": int(PRISM_TIMEOUT_S), "max_retries": 0},
             ),
         )
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
@@ -408,12 +449,20 @@ class SarvamClient:
                 reasoning_effort="none",
                 max_tokens=400,
                 response_format={"type": "json_object"},
-                request_options={"timeout_in_seconds": int(LLM_TIMEOUT_S)},
+                request_options={"timeout_in_seconds": int(LLM_TIMEOUT_S), "max_retries": 0},
             ),
         )
         content = resp.choices[0].message.content or "{}"
-        parsed = json.loads(content)
-        raw_items = parsed.get("mutations", []) if isinstance(parsed, dict) else []
+        try:
+            parsed = json.loads(content)
+        except json.JSONDecodeError:
+            logger.warning("Sarvam chat_105b returned invalid JSON for mutations")
+            return []
+        if not isinstance(parsed, dict):
+            return []
+        raw_items = parsed.get("mutations")
+        if not isinstance(raw_items, list):
+            return []
         results: list[dict[str, str]] = []
         for item in raw_items:
             if isinstance(item, dict) and isinstance(item.get("name"), str):

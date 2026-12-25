@@ -32,11 +32,14 @@ router = APIRouter(prefix="/api", tags=["naampsyche"])
 
 
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "").strip()
-    if forwarded:
-        first = forwarded.split(",")[0].strip()
-        if first:
-            return first
+    trust_proxy = os.getenv("TRUST_PROXY_HEADERS", "false").strip().lower() in ("1", "true", "yes")
+    if trust_proxy:
+        forwarded = request.headers.get("x-forwarded-for", "").strip()
+        if forwarded:
+            # Rightmost address appended by the trusted reverse proxy
+            parts = [part.strip() for part in forwarded.split(",") if part.strip()]
+            if parts:
+                return parts[-1]
     if request.client and request.client.host:
         return request.client.host
     return "unknown"

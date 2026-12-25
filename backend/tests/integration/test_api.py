@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import httpx
-from app.api.rate_limit import SlidingWindowRateLimiter
+import pytest
+from app.api.rate_limit import RateLimitExceededError, SlidingWindowRateLimiter
 from app.clients.sarvam import SarvamPaymentRequiredError
 from app.core.audio import AudioLRUCache
 from app.main import create_app
@@ -23,8 +24,7 @@ class MutatorFakeClient(WordAwareFakeClient):
         failing_cells: list[FailingCellSummary],
         max_mutations: int = 3,
     ) -> list[dict[str, str]]:
-        self.daily_breaker.consume(1)
-        self.total_upstream_calls += 1
+        self._record_upstream_attempt()
         return [
             {"name": name, "rationale": "Duplicate of source name — must be dropped"},
             {"name": "<script>bad</script>", "rationale": "Invalid chars — must be dropped"},
@@ -192,3 +192,85 @@ async def test_http_402_returns_safe_402_without_leaking_secrets() -> None:
         body = resp.text
         assert "fake-test-key" not in body
         assert "Traceback" not in body
+
+
+async def test_spa_fallback_returns_404_for_unknown_api_and_uses_relative_containment(tmp_path) -> None:
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir()
+    (dist_dir / "index.html").write_text("<html>SPA</html>")
+    sibling_dir = tmp_path / "dist_secret"
+    sibling_dir.mkdir()
+    (sibling_dir / "leak.txt").write_text("TOP_SECRET")
+
+    app = create_app(
+        sarvam_client=MutatorFakeClient(),
+        audio_cache=AudioLRUCache(),
+        rate_limiter=SlidingWindowRateLimiter(),
+        static_dist_dir=dist_dir,
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http:
+        api_root = await http.get("/api")
+        assert api_root.status_code == 404
+        api_missing = await http.get("/api/nonexistent")
+        assert api_missing.status_code == 404
+        spa_route = await http.get("/lab/surgery")
+        assert spa_route.status_code == 200
+        assert "SPA" in spa_route.text
+        sibling_attempt = await http.get("/../dist_secret/leak.txt")
+        assert "TOP_SECRET" not in sibling_attempt.text
+
+
+async def test_rate_limiter_ignores_spoofed_xff_by_default_and_fails_closed_at_capacity() -> None:
+    limiter = SlidingWindowRateLimiter(telephone_limit=2, fix_my_name_limit=1, max_tracked_keys=2)
+    http, _ = _make_client(limiter=limiter)
+    async with http:
+        payload = {
+            "name": "Xyliq",
+            "preset_id": "startup",
+            "channel": "phone_8khz",
+            "baseline_survival_pct": 60.0,
+            "max_mutations": 1,
+        }
+        r1 = await http.post("/api/fix-my-name", json=payload, headers={"X-Forwarded-For": "1.1.1.1"})
+        assert r1.status_code == 200
+        # Spoofing a different X-Forwarded-For must NOT bypass default direct-IP limiting
+        r2 = await http.post("/api/fix-my-name", json=payload, headers={"X-Forwarded-For": "2.2.2.2"})
+        assert r2.status_code == 429
+
+    # Fail-closed when all tracked buckets are active
+    cap_limiter = SlidingWindowRateLimiter(telephone_limit=5, max_tracked_keys=2)
+    cap_limiter.check_and_record("10.0.0.1", "telephone_test")
+    cap_limiter.check_and_record("10.0.0.2", "telephone_test")
+    with pytest.raises(RateLimitExceededError):
+        cap_limiter.check_and_record("10.0.0.3", "telephone_test")
+
+
+async def test_best_mutation_picks_ok_candidate_over_all_error_candidate() -> None:
+    from app.clients.sarvam import SarvamClientError
+
+    class SelectiveFailMutatorClient(MutatorFakeClient):
+        async def synthesize_tts(self, *, text: str, **kwargs):  # type: ignore[override]
+            if "Mithra" in text:
+                self._record_upstream_attempt()
+                self.tts_calls += 1
+                raise SarvamClientError("Timeout", status_code=504, retryable=True)
+            return await super().synthesize_tts(text=text, **kwargs)
+
+    http, _ = _make_client(fake_sarvam=SelectiveFailMutatorClient())
+    async with http:
+        resp = await http.post(
+            "/api/fix-my-name",
+            json={
+                "name": "Xyliq",
+                "preset_id": "startup",
+                "channel": "clean",
+                "baseline_survival_pct": 60.0,
+                "max_mutations": 2,
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["status"] == "PARTIAL"
+        assert len(data["mutations_tested"]) == 2
+        assert data["best_mutation"]["name"] == "Silik"
+        assert any(c["status"] == "OK" for c in data["best_mutation"]["cells"])
