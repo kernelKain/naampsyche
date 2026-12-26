@@ -133,7 +133,7 @@ export function runLifecycleReducer(
                 ).toFixed(1),
               )
             : 0;
-        const passed = okCells.filter((c) => (c.survival_pct ?? 0) >= 85).length;
+        const passed = okCells.filter((c) => (c.survival_pct ?? 0) >= 80).length;
         return {
           ...existing,
           name: action.updated.name,

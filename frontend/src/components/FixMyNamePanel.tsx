@@ -104,7 +104,7 @@ export function FixMyNamePanel({
                     <span className="font-mono text-sm font-semibold text-[var(--lab-ink)] break-words">
                       {mut.name}
                     </span>
-                    <Badge variant={mut.overall_survival_pct >= 85 ? "pass" : "caution"}>
+                    <Badge variant={mut.overall_survival_pct >= 80 ? "pass" : "caution"}>
                       {formatPct(mut.overall_survival_pct)}
                     </Badge>
                     <span

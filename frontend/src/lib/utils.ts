@@ -92,7 +92,7 @@ export function parseCandidateInput(rawInput: string): ValidationResult {
 
 export function survivalTier(pct: number | null): "pass" | "caution" | "drift" {
   if (pct === null) return "caution";
-  if (pct >= 85) return "pass";
+  if (pct >= 80) return "pass";
   if (pct >= 65) return "caution";
   return "drift";
 }

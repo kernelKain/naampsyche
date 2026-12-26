@@ -1,12 +1,13 @@
-import { Phone, Play, Radio, Sparkles, Square, TestTubes } from "lucide-react";
+import { Phone, Play, Radio, Sparkles, Square } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { CARRIER_PREVIEW_BY_PRESET } from "@/fixtures/acousticFixtures";
-import type { ChannelType, PresetId, PresetInfo } from "@/types/api";
+import type { ChannelType, PresetId, PresetInfo, SampleShortlist } from "@/types/api";
 
 interface InputBarProps {
   presets: PresetInfo[];
+  sampleShortlist: SampleShortlist;
   selectedPreset: PresetId;
   onPresetChange: (preset: PresetId) => void;
   channel: ChannelType;
@@ -18,11 +19,11 @@ interface InputBarProps {
   onRunTest: () => void;
   onCancelRun: () => void;
   onLoadSampleShortlist: () => void;
-  onLoadStressSample: () => void;
 }
 
 export function InputBar({
   presets,
+  sampleShortlist,
   selectedPreset,
   onPresetChange,
   channel,
@@ -34,7 +35,6 @@ export function InputBar({
   onRunTest,
   onCancelRun,
   onLoadSampleShortlist,
-  onLoadStressSample,
 }: InputBarProps) {
   const activePresetInfo =
     presets.find((p) => p.id === selectedPreset) ?? presets[0];
@@ -208,21 +208,15 @@ export function InputBar({
               disabled={isLoading}
             >
               <Sparkles className="h-3.5 w-3.5 text-[var(--lab-cta)]" aria-hidden="true" />
-              Try Xyliq vs Mithra
+              {sampleShortlist.label}
               <Badge variant="cta" className="ml-0.5 px-1.5 py-0 text-[10px]">
-                FIXTURE
+                {sampleShortlist.disclosure}
               </Badge>
             </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={onLoadStressSample}
-              disabled={isLoading}
-            >
-              <TestTubes className="h-3.5 w-3.5" aria-hidden="true" />
-              Short / Typical / Long Sample
-            </Button>
+            <span className="text-[11px] text-[var(--lab-muted)]">
+              Loads sample shortlist ({sampleShortlist.names.join(" vs ")}) and runs
+              the active channel.
+            </span>
           </div>
         </form>
       </div>

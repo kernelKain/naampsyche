@@ -144,13 +144,13 @@ export function SurvivalMatrix({
                   {formatPct(item.overall_survival_pct)} survival
                 </Badge>
                 <span className="font-mono text-xs tabular-nums text-[var(--lab-muted)]">
-                  {item.passed_regions}/{item.total_regions} regions ≥85%
+                  {item.passed_regions}/{item.total_regions} regions ≥80%
                 </span>
               </div>
 
               <div className="flex shrink-0 items-center gap-2">
                 <Button
-                  variant={item.overall_survival_pct < 85 ? "primary" : "secondary"}
+                  variant={item.overall_survival_pct < 80 ? "primary" : "secondary"}
                   size="sm"
                   onClick={() => onOpenFixMyName(item)}
                 >
@@ -264,7 +264,7 @@ export function SurvivalMatrix({
             {item.passed_regions === item.total_regions && (
               <div className="mt-2.5 flex items-center gap-1.5 text-xs text-[var(--lab-pass)]">
                 <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>Survived all {item.total_regions} Indian regional voices at ≥85%.</span>
+                <span>Survived all {item.total_regions} Indian regional voices at ≥80%.</span>
               </div>
             )}
           </article>

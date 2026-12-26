@@ -42,7 +42,11 @@ interface NameSurgeryDrawerProps {
     editedName: string,
     targetLangs: SupportedLang[] | null,
   ) => void;
-  onApplySurgeryResult: (originalName: string, updated: NameResult) => void;
+  onApplySurgeryResult: (
+    originalName: string,
+    updated: NameResult,
+    isFullReplace: boolean,
+  ) => void;
   onRunFixMyName: (nameResult: NameResult) => void;
   onApplyMutation: (sourceName: string, mutation: NameResult) => void;
 }
@@ -100,6 +104,12 @@ export function NameSurgeryDrawer({
   };
 
   const surgeryResult = mutationState.surgeryResult;
+  const surgeryFirstCell = surgeryResult?.name_result.cells[0] ?? null;
+  const surgeryClipId = surgeryResult
+    ? `surgery::${surgeryResult.edited_name}::${surgeryFirstCell?.lang ?? "hi-IN"}::${channel}`
+    : "";
+  const isSurgeryPlaying =
+    surgeryClipId !== "" && activeAudioId === surgeryClipId;
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -279,26 +289,72 @@ export function NameSurgeryDrawer({
                     <ArrowRight className="inline h-3 w-3" aria-hidden="true" />{" "}
                     {surgeryResult.edited_name}
                   </span>
-                  <Badge variant="pass" className="tabular-nums">
+                  <Badge
+                    variant={
+                      survivalTier(surgeryResult.name_result.overall_survival_pct) ===
+                      "pass"
+                        ? "pass"
+                        : "caution"
+                    }
+                    className="tabular-nums"
+                  >
                     {formatPct(surgeryResult.name_result.overall_survival_pct)}
                   </Badge>
                 </div>
+                {surgeryFirstCell && (
+                  <div className="rounded-[4px] bg-[var(--lab-surface)] px-2 py-1.5">
+                    <DiffText
+                      spans={surgeryFirstCell.diff_spans}
+                      fallbackText={surgeryFirstCell.stripped_transcript}
+                      compact
+                    />
+                  </div>
+                )}
                 <p className="text-xs text-[var(--lab-ink)]">
                   {surgeryResult.explanation}
                 </p>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() =>
-                    onApplySurgeryResult(
-                      surgeryResult.original_name,
-                      surgeryResult.name_result,
-                    )
-                  }
-                >
-                  <Check className="h-3.5 w-3.5 text-[var(--lab-pass)]" aria-hidden="true" />
-                  Apply Edit to Matrix
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {surgeryFirstCell && (
+                    <Button
+                      variant={isSurgeryPlaying ? "primary" : "secondary"}
+                      size="sm"
+                      onClick={() =>
+                        onToggleAudio(
+                          surgeryClipId,
+                          surgeryFirstCell.audio_url,
+                          surgeryClipId,
+                        )
+                      }
+                      aria-pressed={isSurgeryPlaying}
+                    >
+                      {isSurgeryPlaying ? (
+                        <>
+                          <Square className="h-3 w-3" aria-hidden="true" />
+                          Stop
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 className="h-3 w-3" aria-hidden="true" />
+                          Play Edit
+                        </>
+                      )}
+                    </Button>
+                  )}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() =>
+                      onApplySurgeryResult(
+                        surgeryResult.original_name,
+                        surgeryResult.name_result,
+                        surgeryResult.name_result.cells.length >= 6,
+                      )
+                    }
+                  >
+                    <Check className="h-3.5 w-3.5 text-[var(--lab-pass)]" aria-hidden="true" />
+                    Apply Edit to Matrix
+                  </Button>
+                </div>
               </div>
             )}
           </section>
