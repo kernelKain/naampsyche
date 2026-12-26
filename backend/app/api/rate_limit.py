@@ -45,7 +45,7 @@ class SlidingWindowRateLimiter:
             self._prune_stale(cutoff)
             if len(self._buckets) >= self.max_tracked_keys:
                 # Never evict an active bucket; fail closed until an active window expires
-                earliest = min(dq[0] for dq in self._buckets.values() if dq)
+                earliest = min(dq[-1] for dq in self._buckets.values() if dq)
                 retry_after = max(1, math.ceil(earliest + self.window_seconds - now))
                 raise RateLimitExceededError(
                     "Service is handling peak rate-limited traffic. Please retry shortly.",

@@ -14,7 +14,12 @@ from app.clients.sarvam import (
     SarvamDailyLimitError,
     SarvamPaymentRequiredError,
 )
-from app.core.audio import AudioLRUCache, CachedClip, compute_clip_sha1
+from app.core.audio import (
+    AudioCacheOversizedError,
+    AudioLRUCache,
+    CachedClip,
+    compute_clip_sha1,
+)
 from app.core.carriers import (
     REGION_VOICES,
     VOICE_BY_LANG,
@@ -103,6 +108,7 @@ class AcousticOrchestrator:
                         channel=channel,
                         fallback_wav=True,
                     )
+            async with self.semaphore:
                 transcript, _, _ = await self.client.transcribe_asr(
                     wav_bytes=wav_bytes,
                     language_code=voice.lang,
@@ -119,9 +125,10 @@ class AcousticOrchestrator:
             clip, cache_hit = await self.cache.get_or_compute(sha1, _produce)
         except FATAL_ERRORS:
             raise
-        except SarvamClientError as exc:
+        except (SarvamClientError, AudioCacheOversizedError) as exc:
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             default_ch = "phone_8khz_mulaw" if channel == "phone_8khz" else "clean_16khz_wav"
+            err_msg = exc.message if isinstance(exc, SarvamClientError) else str(exc)
             return (
                 RegionCellResult(
                     lang=voice.lang,
@@ -129,7 +136,7 @@ class AcousticOrchestrator:
                     speaker=voice.speaker,
                     status="ERROR",
                     latency_ms=elapsed_ms,
-                    error_message=exc.message,
+                    error_message=err_msg,
                 ),
                 default_ch,
                 "LIVE",
@@ -168,7 +175,8 @@ class AcousticOrchestrator:
 
     async def _run_prism_safe(self, *, name: str, category: str) -> PrismAssessment:
         try:
-            return await self.client.evaluate_prism(name=name, category=category)
+            async with self.semaphore:
+                return await self.client.evaluate_prism(name=name, category=category)
         except FATAL_ERRORS:
             raise
         except SarvamClientError as exc:

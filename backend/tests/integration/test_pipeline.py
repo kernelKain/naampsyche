@@ -412,3 +412,87 @@ async def test_phone_8khz_skips_wav_fallback_on_http_400() -> None:
     )
     assert resp.status == "ERROR"
     assert client.tts_calls == 1  # Strictly 0 fallback attempts on HTTP 400
+
+
+async def test_oversized_clip_fails_cache_admission_and_returns_error_cell_without_audio_url() -> None:
+    client = WordAwareFakeClient()
+    tiny_cache = AudioLRUCache(max_entries=10, max_bytes=1024)
+
+    class LargeAudioClient(WordAwareFakeClient):
+        async def synthesize_tts(self, **kwargs: Any):  # type: ignore[override]
+            wav, ch, disc, ms, rid = await super().synthesize_tts(**kwargs)
+            return wav + (b"0" * 2048), ch, disc, ms, rid
+
+    orch = AcousticOrchestrator(LargeAudioClient(), tiny_cache, semaphore_width=6)
+    resp = await orch.run_name_surgery_retest(
+        NameSurgeryRetestRequest(
+            original_name="Xyliq",
+            edited_name="Mithra",
+            preset_id="startup",
+            channel="phone_8khz",
+            target_langs=["hi-IN"],
+        )
+    )
+    assert resp.status == "ERROR"
+    cell = resp.name_result.cells[0]
+    assert cell.status == "ERROR"
+    assert cell.audio_url is None
+    assert cell.audio_sha1 is None
+    assert tiny_cache.entry_count == 0
+    assert tiny_cache.total_bytes == 0
+    assert client.tts_calls == 0
+
+
+async def test_shared_semaphore_bounds_regional_prism_and_mutator_concurrency() -> None:
+    from app.core.mutator import BoundedMutator
+    from app.schemas import FixMyNameRequest
+
+    class ConcurrencyTrackingClient(WordAwareFakeClient):
+        def __init__(self) -> None:
+            super().__init__(tts_delay_s=0.0)
+            self.active = 0
+            self.max_active = 0
+
+        async def _track(self) -> None:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            try:
+                await asyncio.sleep(0.02)
+            finally:
+                self.active -= 1
+
+        async def synthesize_tts(self, **kwargs: Any):  # type: ignore[override]
+            await self._track()
+            return await super().synthesize_tts(**kwargs)
+
+        async def transcribe_asr(self, **kwargs: Any):  # type: ignore[override]
+            await self._track()
+            return await super().transcribe_asr(**kwargs)
+
+        async def evaluate_prism(self, **kwargs: Any):  # type: ignore[override]
+            await self._track()
+            return await super().evaluate_prism(**kwargs)
+
+        async def generate_mutations(self, **kwargs: Any):  # type: ignore[override]
+            self._record_upstream_attempt()
+            await self._track()
+            return [{"name": "Mithra", "rationale": "clear"}]
+
+    client = ConcurrencyTrackingClient()
+    orch = AcousticOrchestrator(client, AudioLRUCache(), semaphore_width=2)
+    mutator = BoundedMutator(client, orch)
+
+    await asyncio.gather(
+        orch.run_telephone_test(TelephoneTestRequest(names=["Xyliq"], preset_id="startup", channel="phone_8khz")),
+        mutator.run_fix_my_name(
+            FixMyNameRequest(
+                name="Xyliq",
+                preset_id="startup",
+                channel="phone_8khz",
+                baseline_survival_pct=60.0,
+                max_mutations=1,
+            )
+        ),
+    )
+    assert client.max_active <= 2
+    assert client.max_active == 2

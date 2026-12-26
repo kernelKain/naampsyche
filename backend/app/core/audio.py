@@ -20,6 +20,10 @@ DEFAULT_MAX_CACHE_ENTRIES = 200
 DEFAULT_MAX_CACHE_BYTES = 64 * 1024 * 1024  # 64 MB
 
 
+class AudioCacheOversizedError(Exception):
+    """Raised when a synthesized audio clip exceeds the configured cache byte budget."""
+
+
 def _build_ulaw_lut() -> tuple[int, ...]:
     """ITU-T G.711 u-law byte -> signed 16-bit PCM lookup table (zero native/FFmpeg deps)."""
     lut: list[int] = []
@@ -131,15 +135,16 @@ class AudioLRUCache:
         entry = self.get(sha1)
         return entry.audio_bytes if entry is not None else None
 
-    def put(self, entry: CachedClip) -> None:
+    def put(self, entry: CachedClip) -> bool:
         if entry.size_bytes > self.max_bytes:
-            return  # Refuse to store a single clip larger than total budget
+            return False  # Refuse to store a single clip larger than total budget
         existing = self._entries.pop(entry.sha1, None)
         if existing is not None:
             self._total_bytes -= existing.size_bytes
         self._entries[entry.sha1] = entry
         self._total_bytes += entry.size_bytes
         self._evict()
+        return True
 
     def _evict(self) -> None:
         while self._entries and (
@@ -165,7 +170,10 @@ class AudioLRUCache:
             async def _run_and_store() -> CachedClip:
                 try:
                     entry = await producer()
-                    self.put(entry)
+                    if not self.put(entry):
+                        raise AudioCacheOversizedError(
+                            f"Audio clip ({entry.size_bytes} bytes) exceeds cache budget ({self.max_bytes} bytes)."
+                        )
                     return entry
                 finally:
                     current = self._inflight.get(sha1)

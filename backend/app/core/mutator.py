@@ -34,12 +34,13 @@ class BoundedMutator:
         cap = max(1, min(HARD_MAX_MUTATIONS, req.max_mutations))
 
         with self.client.track_run_calls() as run_calls:
-            raw_proposals = await self.client.generate_mutations(
-                name=req.name,
-                category=preset.prism_category,
-                failing_cells=req.failing_cells,
-                max_mutations=cap,
-            )
+            async with self.orchestrator.semaphore:
+                raw_proposals = await self.client.generate_mutations(
+                    name=req.name,
+                    category=preset.prism_category,
+                    failing_cells=req.failing_cells,
+                    max_mutations=cap,
+                )
 
             seen: set[str] = {req.name.lower()}
             validated: list[tuple[str, str]] = []

@@ -216,7 +216,9 @@ async def test_spa_fallback_returns_404_for_unknown_api_and_uses_relative_contai
         spa_route = await http.get("/lab/surgery")
         assert spa_route.status_code == 200
         assert "SPA" in spa_route.text
-        sibling_attempt = await http.get("/../dist_secret/leak.txt")
+        sibling_attempt = await http.get("/%2e%2e/dist_secret/leak.txt")
+        assert sibling_attempt.status_code == 200
+        assert "SPA" in sibling_attempt.text
         assert "TOP_SECRET" not in sibling_attempt.text
 
 
@@ -243,6 +245,27 @@ async def test_rate_limiter_ignores_spoofed_xff_by_default_and_fails_closed_at_c
     cap_limiter.check_and_record("10.0.0.2", "telephone_test")
     with pytest.raises(RateLimitExceededError):
         cap_limiter.check_and_record("10.0.0.3", "telephone_test")
+
+    # Capacity-recovery retry_after uses latest timestamp dq[-1] (when a bucket can be pruned),
+    # while individual bucket limits still use oldest timestamp timestamps[0]
+    import time as time_mod
+    from collections import deque
+
+    now = time_mod.monotonic()
+    rec_limiter = SlidingWindowRateLimiter(telephone_limit=2, window_seconds=100.0, max_tracked_keys=2)
+    # Bucket A has an old first hit (expires in 10s) and a very recent hit (expires in 95s)
+    rec_limiter._buckets[("10.0.0.1", "telephone_test")] = deque([now - 90.0, now - 5.0])
+    # Bucket B's latest hit expires in 50s -> earliest full-bucket eviction is ~50s, NOT ~10s
+    rec_limiter._buckets[("10.0.0.2", "telephone_test")] = deque([now - 50.0])
+
+    with pytest.raises(RateLimitExceededError) as cap_exc:
+        rec_limiter.check_and_record("10.0.0.3", "telephone_test")
+    assert 45 <= cap_exc.value.retry_after_s <= 55
+
+    # Bucket A's own per-bucket request limit still recovers on timestamps[0] (~10s)
+    with pytest.raises(RateLimitExceededError) as bucket_exc:
+        rec_limiter.check_and_record("10.0.0.1", "telephone_test")
+    assert 5 <= bucket_exc.value.retry_after_s <= 15
 
 
 async def test_best_mutation_picks_ok_candidate_over_all_error_candidate() -> None:
