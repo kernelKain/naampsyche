@@ -1,0 +1,24 @@
+# Private project docs and agent rules
+docs/
+AGENTS.md
+
+# Secrets & local env (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# OS / Editor
+.DS_Store
