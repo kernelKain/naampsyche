@@ -297,3 +297,95 @@ async def test_best_mutation_picks_ok_candidate_over_all_error_candidate() -> No
         assert len(data["mutations_tested"]) == 2
         assert data["best_mutation"]["name"] == "Silik"
         assert any(c["status"] == "OK" for c in data["best_mutation"]["cells"])
+
+
+async def test_inline_audio_data_uri_flag_and_size_guard(monkeypatch) -> None:
+    import base64
+
+    monkeypatch.setenv("INLINE_AUDIO_DATA_URI", "true")
+    http, _ = _make_client()
+    async with http:
+        tel = await http.post(
+            "/api/telephone-test",
+            json={"names": ["Mithra"], "preset_id": "startup", "channel": "phone_8khz"},
+        )
+        assert tel.status_code == 200
+        cells = tel.json()["results"][0]["cells"]
+        assert len(cells) == 6
+        for cell in cells:
+            assert cell["audio_url"].startswith("data:audio/wav;base64,")
+            raw = base64.b64decode(cell["audio_url"].split(",", 1)[1])
+            assert raw[:4] == b"RIFF"
+
+        surg = await http.post(
+            "/api/name-surgery/retest",
+            json={
+                "original_name": "Xyliq",
+                "edited_name": "Mithra",
+                "preset_id": "startup",
+                "channel": "phone_8khz",
+                "target_langs": ["hi-IN"],
+            },
+        )
+        assert surg.status_code == 200
+        assert surg.json()["name_result"]["cells"][0]["audio_url"].startswith("data:audio/wav;base64,")
+
+        fix = await http.post(
+            "/api/fix-my-name",
+            json={
+                "name": "Xyliq",
+                "preset_id": "startup",
+                "channel": "phone_8khz",
+                "baseline_survival_pct": 50.0,
+                "max_mutations": 1,
+            },
+        )
+        assert fix.status_code == 200
+        assert fix.json()["mutations_tested"][0]["cells"][0]["audio_url"].startswith("data:audio/wav;base64,")
+
+    # Verify cumulative size guard leaves overflow cells on /api/audio/{sha1}
+    app = create_app(sarvam_client=MutatorFakeClient(), audio_cache=AudioLRUCache())
+    orch = app.state.orchestrator
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http2:
+        monkeypatch.setenv("INLINE_AUDIO_DATA_URI", "false")
+        res = await http2.post(
+            "/api/telephone-test",
+            json={"names": ["Mithra"], "preset_id": "startup", "channel": "phone_8khz"},
+        )
+        from app.schemas import TelephoneTestResponse
+
+        parsed = TelephoneTestResponse.model_validate(res.json())
+        monkeypatch.setenv("INLINE_AUDIO_DATA_URI", "true")
+        first_bytes = app.state.audio_cache.get_audio(parsed.results[0].cells[0].audio_sha1)
+        assert first_bytes is not None
+        one_uri_len = len(f"data:audio/wav;base64,{base64.b64encode(first_bytes).decode('ascii')}")
+        # Allow room for strictly 1 WAV data URI
+        orch.apply_inline_audio_if_enabled(parsed.results, max_total_chars=one_uri_len + 10)
+        urls = [c.audio_url for c in parsed.results[0].cells]
+        assert sum(1 for u in urls if u and u.startswith("data:audio/wav;base64,")) == 1
+        assert sum(1 for u in urls if u and u.startswith("/api/audio/")) == 5
+
+
+async def test_vercel_api_entrypoint_imports_and_serves_health(monkeypatch) -> None:
+    import importlib.util
+    from pathlib import Path
+
+    monkeypatch.setenv("VERCEL_GIT_COMMIT_SHA", "abcdef1234567890")
+    monkeypatch.delenv("GIT_SHA", raising=False)
+    monkeypatch.delenv("INLINE_AUDIO_DATA_URI", raising=False)
+    monkeypatch.delenv("TRUST_PROXY_HEADERS", raising=False)
+
+    entrypoint = Path(__file__).resolve().parents[3] / "api" / "index.py"
+    spec = importlib.util.spec_from_file_location("naampsyche_vercel_api_test", entrypoint)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=mod.app), base_url="http://test") as http:
+        health = await http.get("/api/health")
+        assert health.status_code == 200
+        assert health.json()["status"] == "ok"
+        assert health.json()["git_sha"] == "abcdef1"
+        presets = await http.get("/api/presets")
+        assert presets.status_code == 200
+        assert len(presets.json()["presets"]) == 4

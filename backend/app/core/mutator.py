@@ -117,6 +117,8 @@ class BoundedMutator:
             if mode_disclosure == "FALLBACK":
                 warnings.append("Phone 8kHz mulaw fell back to 8kHz WAV for one or more clips.")
 
+            self.orchestrator.apply_inline_audio_if_enabled(ranked[:cap])
+
             return FixMyNameResponse(
                 run_id=run_id,
                 status=status,
