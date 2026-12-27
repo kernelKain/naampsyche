@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import os
 import time
 import uuid
 from typing import Any
@@ -48,6 +50,7 @@ from app.schemas import (
 PASS_THRESHOLD_PCT = 80.0
 FATAL_ERRORS = (SarvamPaymentRequiredError, SarvamAuthError, SarvamDailyLimitError)
 NO_FALLBACK_STATUS_CODES = frozenset({400, 401, 402, 403})
+MAX_INLINE_AUDIO_CHARS_PER_RUN = 2_500_000
 
 
 class AcousticOrchestrator:
@@ -63,6 +66,30 @@ class AcousticOrchestrator:
         self.client = client
         self.cache = cache
         self.semaphore = asyncio.Semaphore(max(1, min(6, semaphore_width)))
+
+    def apply_inline_audio_if_enabled(
+        self,
+        name_results: list[NameResult],
+        *,
+        max_total_chars: int = MAX_INLINE_AUDIO_CHARS_PER_RUN,
+    ) -> None:
+        """Embed audio clips as data URIs on stateless hosts when INLINE_AUDIO_DATA_URI=true."""
+        if os.getenv("INLINE_AUDIO_DATA_URI", "false").strip().lower() not in ("1", "true", "yes"):
+            return
+        used_chars = 0
+        for nr in name_results:
+            for cell in nr.cells:
+                if cell.status != "OK" or not cell.audio_sha1:
+                    continue
+                audio_bytes = self.cache.get_audio(cell.audio_sha1)
+                if not audio_bytes:
+                    continue
+                encoded = base64.b64encode(audio_bytes).decode("ascii")
+                data_uri = f"data:audio/wav;base64,{encoded}"
+                if used_chars + len(data_uri) > max_total_chars:
+                    continue
+                cell.audio_url = data_uri
+                used_chars += len(data_uri)
 
     async def _run_region_cell(
         self,
@@ -321,6 +348,8 @@ class AcousticOrchestrator:
             if mode_disclosure == "FALLBACK":
                 warnings.append("Phone 8kHz mulaw fell back to 8kHz WAV for one or more clips.")
 
+            self.apply_inline_audio_if_enabled(ranked)
+
             return TelephoneTestResponse(
                 run_id=run_id,
                 status=status,
@@ -370,6 +399,8 @@ class AcousticOrchestrator:
                 if worst_cell is not None
                 else "Unable to complete regional re-test."
             )
+
+            self.apply_inline_audio_if_enabled([nr])
 
             return NameSurgeryRetestResponse(
                 run_id=run_id,
