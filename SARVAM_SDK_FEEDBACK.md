@@ -8,7 +8,7 @@
 
 ## What Worked Well
 
-1. **Reliable Async Concurrency (`AsyncSarvamAI`):** Running 6 regional `bulbul:v4-flash` → `saaras:v4` pipelines concurrently alongside `sarvam-prism` under an `asyncio.Semaphore(6)` completed cleanly with **zero unexpected `429` or `5xx` failures** across both our 166-call early proof and 117-call evaluation runs.
+1. **Reliable Async Concurrency (`AsyncSarvamAI`):** In the 166-call early-proof script (`backend/scripts/run_ep_spikes.py`), the acoustic sweep (`EP-02`) and separate `sarvam-prism` calibration sweep (`EP-05`) each ran under `asyncio.Semaphore(4)` (with `EP-04` benchmarking width `4` vs `6` on 6 regional voices and width `6` for mutation cells). Separately, the 117-call evaluation run (`backend/scripts/run_eval_set.py`) exercised the production `AcousticOrchestrator` (`asyncio.Semaphore(6)`) running 6 regional `bulbul:v4-flash` → `saaras:v4` pipelines alongside `sarvam-prism`. All sweeps completed cleanly with **zero unexpected `429` or `5xx` failures**.
 2. **Real Acoustic Separation with 8 kHz Telephony (`bulbul:v4-flash` + `saaras:v4` `mode="translit"`):** Combining 8 kHz `mulaw` synthesis at `pace=1.2` with blind Roman-script transliteration (`keyterms` omitted) produced a strong, reproducible **47.9-point survival spread** between Indian-friendly names (99.2% mean) and awkward English consonant clusters (51.3% mean) without synthetic audio degradation tricks.
 3. **Fast, Calibrated Decisions (`sarvam-prism` `/v2/systemone`):** `sdk.decisions.create(model="sarvam-prism", ...)` returned fast, well-calibrated probabilities (0.05–0.17 regional risk on benign Indian names) that integrated cleanly alongside the speech pipeline.
 4. **Low-Latency Non-Reasoning Chat (`sarvam-105b`):** Setting `reasoning_effort="none"` on `chat.completions_v2` kept mutation proposal latency snappy enough for an interactive web loop.
@@ -35,7 +35,7 @@
 - **Suggestion:** Standardize speaker ID suffixes across languages and expose a typed enum or `text_to_speech.list_speakers(model=...)` discovery helper in the Python SDK.
 
 ### 4. Strict Character-Constraint Enforcement on `sarvam-105b` (`chat.completions_v2`)
-- **Observed behavior:** In our `S08` evaluation run, when prompting `sarvam-105b` (`reasoning_effort="none"`) to generate phonetically resilient mutations avoiding `x/q/z/ph`, it proposed `Fixix` for `Phyzix` (survival still improved from `33.4%` → `76.7%`, `+43.3 pts`, though `'x'` appeared in the output).
+- **Observed behavior:** In evaluation case `C07` (`backend/scripts/run_eval_set.py`), when prompting `sarvam-105b` (`reasoning_effort="none"`) to generate phonetically resilient mutations avoiding `x/q/z/ph`, it proposed `Fixix` for `Phyzix` (survival still improved from `33.4%` → `76.7%`, `+43.3 pts`, though `'x'` appeared in the output).
 - **Impact:** Required strict server-side regex/length validation and fallback guards around LLM output before spending live TTS/ASR re-test calls.
 - **Suggestion:** Support grammar/regex-constrained JSON Schema structured outputs (`response_format={"type": "json_schema", ...}`) on `chat.completions_v2` so hard formatting and character constraints are enforced at decode time.
 

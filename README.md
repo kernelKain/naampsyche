@@ -67,10 +67,10 @@ flowchart LR
 
 ## Honest Disclosures & Known Limitations
 
-- **Mode Badges (`LIVE` / `FIXTURE` / `FALLBACK` / `PARTIAL`):** Every run surfaces an explicit badge in the UI and API response. When `SARVAM_API_KEY` is not configured locally, the server operates in `FIXTURE` mode. If 8 kHz `mulaw` synthesis fails with a transient codec error, the pipeline falls back to labeled 8 kHz WAV (`FALLBACK`). If individual regional voices time out, surviving voices still render (`PARTIAL`) with per-cell retry.
+- **Mode Badges (`LIVE` / `FIXTURE` / `FALLBACK` / `PARTIAL`):** Every run surfaces an explicit badge in the UI and API response. When `SARVAM_API_KEY` is unset, `GET /api/health` reports `FIXTURE` and the UI displays browser-generated fixture results; direct requests to `/api/telephone-test` (or other live run endpoints) reach the unconfigured client and return an authentication error (`HTTP 503`). If 8 kHz `mulaw` synthesis fails with a transient codec error, the pipeline falls back to labeled 8 kHz WAV (`FALLBACK`). If individual regional voices time out, surviving voices still render (`PARTIAL`) with per-cell retry.
 - **Probabilistic Risk Disclaimer:** `sarvam-prism` Bouba-Kiki and regional-meaning risk outputs are probabilistic model estimates, **not** legal advice, trademark clearance, or IP India/MCA search.
-- **Stateless Serverless Audio & Ephemeral Cache:** On Vercel Hobby Free, `INLINE_AUDIO_DATA_URI=true` embeds playable WAV clips directly as `data:audio/wav;base64,...` (guarded at `2.5 MB` cumulative per response) so audio never 404s across stateless serverless instances. In Docker / single-instance mode (`INLINE_AUDIO_DATA_URI=false`), clips are served from an in-memory SHA-1 LRU cache at `/api/audio/{sha1}` and clear on process restart (re-run the test to regenerate audio URLs).
-- **Rate Limits & Credit Protection:** Default caps are `IP_RATE_LIMIT_PER_10M=10` requests per client IP per 10 minutes and `MAX_UPSTREAM_CALLS_PER_DAY=600` upstream Sarvam calls per runtime instance, plus an automatic `HTTP 402` zero-retry credit pause latch.
+- **Stateless Serverless Audio & Ephemeral Cache:** On Vercel Hobby Free, `INLINE_AUDIO_DATA_URI=true` embeds playable WAV clips directly as `data:audio/wav;base64,...` up to a cumulative inline-audio budget of `2,500,000` characters (`~2.5 MB` of base64 data URIs across cells, not a total HTTP response-size cap). Any clip that exceeds this cumulative inline-audio budget remains an `/api/audio/{sha1}` URL, which can return `HTTP 404` if routed to a different serverless instance without that in-memory cache entry. In Docker / single-instance mode (`INLINE_AUDIO_DATA_URI=false`), clips are served from the in-memory SHA-1 LRU cache at `/api/audio/{sha1}` and clear on process restart (re-run the test to regenerate audio URLs).
+- **Rate Limits & Credit Protection:** Default caps are `IP_RATE_LIMIT_PER_10M=10` requests per client IP per 10 minutes for `/api/telephone-test` and `/api/name-surgery/retest`, a separate default cap of `4` requests per client IP per 10 minutes for `/api/fix-my-name` (not controlled by `IP_RATE_LIMIT_PER_10M`), and `MAX_UPSTREAM_CALLS_PER_DAY=600` upstream Sarvam calls per runtime instance, plus an automatic `HTTP 402` zero-retry credit pause latch.
 - **AI Assistance & Open-Source Reuse:** Built solo with AI-assisted coding and manual architectural/verification review. Built on open-source libraries including FastAPI, Pydantic, httpx, `sarvamai`, React, Vite, Tailwind CSS, shadcn/ui, and Lucide icons. No proprietary datasets or scraped trademark databases are used.
 
 ---
@@ -85,7 +85,8 @@ flowchart LR
 ### 1. Configure Environment
 ```bash
 cp .env.example .env
-# Edit .env and set SARVAM_API_KEY=... (server-side only; never commit .env)
+# For LIVE mode: set SARVAM_API_KEY=... in .env (server-side only; never commit .env)
+# For keyless FIXTURE previews: remove or clear SARVAM_API_KEY in .env (do not leave the placeholder value)
 ```
 
 | Variable | Required | Default | Purpose |
@@ -93,7 +94,7 @@ cp .env.example .env
 | `SARVAM_API_KEY` | For `LIVE` mode | *(unset → `FIXTURE`)* | Server-side Sarvam AI API subscription key |
 | `PORT` | No | `7860` | Uvicorn listening port (Docker/local) |
 | `MAX_UPSTREAM_CALLS_PER_DAY` | No | `600` | Daily upstream Sarvam call circuit breaker |
-| `IP_RATE_LIMIT_PER_10M` | No | `10` | Per-IP sliding-window limit per 10 minutes |
+| `IP_RATE_LIMIT_PER_10M` | No | `10` | Per-IP 10-minute limit for Telephone Test & Name Surgery (does not change the `Fix My Name` default of `4`/10m) |
 | `TRUST_PROXY_HEADERS` | No | `false` (`true` on Vercel) | Trust `X-Forwarded-For` behind reverse proxy |
 | `INLINE_AUDIO_DATA_URI` | No | `false` (`true` on Vercel) | Embed WAV data URIs in JSON for stateless hosts |
 | `GIT_SHA` | No | `dev` | Revision string exposed by `GET /api/health` |
@@ -116,7 +117,8 @@ npm run dev
 # Backend unit & integration tests (offline, zero API credits)
 (cd backend && ../.venv/bin/pytest -q)
 
-# Lint & TypeScript checks
+# Lint & TypeScript checks (install ruff once in a fresh venv)
+.venv/bin/pip install ruff
 .venv/bin/ruff check backend api
 (cd frontend && npx tsc --noEmit && npm run build)
 ```
@@ -146,6 +148,6 @@ docker run --rm -p 7860:7860 -e SARVAM_API_KEY="$SARVAM_API_KEY" naampsyche
 
 - **App shows `FIXTURE` instead of `LIVE`:** Confirm `SARVAM_API_KEY` is set in `.env` (local) or host Environment Variables (Vercel/Docker) and check `GET /api/health`.
 - **`HTTP 402` or credit pause message:** Your Sarvam credit balance is exhausted; NaamPsyche halts upstream retries immediately (`0` retries on `402`) to protect your account.
-- **`HTTP 429` rate-limit message:** Wait for the `Retry-After` window (default `10` requests per 10 minutes per IP) or adjust `IP_RATE_LIMIT_PER_10M` / `MAX_UPSTREAM_CALLS_PER_DAY` for private instances.
+- **`HTTP 429` rate-limit message:** Wait for the `Retry-After` window (defaults: `10` requests per 10 minutes per IP for Telephone Test / Name Surgery via `IP_RATE_LIMIT_PER_10M`, and `4` requests per 10 minutes per IP for `Fix My Name` — changing `IP_RATE_LIMIT_PER_10M` does not alter the `Fix My Name` limit) or adjust `IP_RATE_LIMIT_PER_10M` / `MAX_UPSTREAM_CALLS_PER_DAY` for private instances.
 - **Audio clip fails to play after server restart (Docker/local):** In-memory `/api/audio/{sha1}` entries reset on restart; re-run the Telephone Test to synthesize fresh clips.
 - **Vercel Preview URL asks for login:** Vercel Hobby enables Vercel Authentication on Preview URLs by default; use the public Production URL (**https://naampsyche.vercel.app/**).
